@@ -5,11 +5,9 @@
 
 ---
 
-## 1. 프로젝트 개요 및 역할
+## 1. 프로젝트 개요 및 아키텍처
 
 기존에는 AWS EC2 인스턴스 내부에만 존재하던 실행 서버(`FastAPI WAS`), 언어별 Docker 샌드박스 이미지, Nginx HTTPS 리버스 프록시, DuckDNS 동적 IP 연동 설정을 코드 기반(Infrastructure as Code)으로 체계적으로 관리하기 위해 **Phase 2 전용 레포지토리**로 분리했습니다.
-
-### 전체 백엔드 아키텍처
 
 ```mermaid
 flowchart LR
@@ -45,33 +43,47 @@ flowchart LR
 ```text
 cloud-ide-backend/
 ├── app/
-│   └── main.py              # FastAPI WAS 서버 (JWT 인증, Rate Limit, 4개 언어 Docker 샌드박스 실행)
+│   └── main.py                         # FastAPI WAS 서버 (JWT 인증, Rate Limit, 4개 언어 Docker 샌드박스 실행)
+├── docs/                               # Phase 2 백엔드 구축·보안·운영 상세 가이드 문서 폴더
+│   ├── SERVER_SETUP_GUIDE.md           # OS만 설치된 깡통 서버(Ubuntu) A-to-Z 초기 구축 및 설치 이유 가이드
+│   ├── ARCHITECTURE_AND_SECURITY.md    # 요청 처리 시퀀스, OS Command Injection 차단 및 비루트 샌드박스 보안 설계
+│   ├── OPERATIONS_AND_TROUBLESHOOTING.md # 일상 운영 명령어, SSL 90일 갱신, Docker 정리 및 장애 트러블슈팅
+│   └── CHANGELOG.md                    # 백엔드 버전별(v1.0 ~ v1.1) 변경 이력
 ├── jvm-sandbox/
-│   └── Dockerfile           # OpenJDK 17 + Kotlin 1.9.24 통합 경량 격리 이미지 빌드 정의
-├── Dockerfile               # FastAPI WAS 컨테이너 이미지 빌드 정의
-├── docker-compose.yml       # WAS + Nginx(HTTPS) + DuckDNS 통합 오케스트레이션 (환경 변수 기반)
-├── nginx.conf.example       # HTTPS(443) SSL 종단 및 리버스 프록시 설정 템플릿
-├── requirements.txt         # Python 백엔드 의존성 패키지 버전 고정
-├── .env.example             # 운영 환경 변수 템플릿 (실제 키/토큰은 .env로 분리하여 Git 제외)
-├── .gitignore               # .env, nginx.conf, *.pem, *.key 등 보안 민감 파일 차단
-└── README.md                # 백엔드 아키텍처, API 명세 및 EC2 배포 가이드
+│   └── Dockerfile                      # OpenJDK 17 + Kotlin 1.9.24 통합 경량 격리 이미지 빌드 정의
+├── Dockerfile                          # FastAPI WAS 컨테이너 이미지 빌드 정의
+├── docker-compose.yml                  # WAS + Nginx(HTTPS) + DuckDNS 통합 오케스트레이션 (환경 변수 기반)
+├── nginx.conf.example                  # HTTPS(443) SSL 종단 및 리버스 프록시 설정 템플릿
+├── requirements.txt                    # Python 백엔드 의존성 패키지 버전 고정
+├── .env.example                        # 운영 환경 변수 템플릿 (실제 키/토큰은 .env로 분리하여 Git 제외)
+├── .gitignore                          # .env, nginx.conf, *.pem, *.key 등 보안 민감 파일 차단
+└── README.md                           # 백엔드 메인 요약 및 문서 허브
 ```
 
 ---
 
-## 3. API 명세
+## 3. 상세 가이드 문서 (`docs/`)
+
+깡통 Ubuntu 서버를 처음부터 끝까지 세팅하는 방법과 각 설치 항목의 이유, 보안 설계 및 운영 가이드는 아래 전용 문서에 상세히 정리되어 있습니다.
+
+| 문서 링크 | 수록 내용 상세 |
+| :--- | :--- |
+| **[1. 깡통 서버(Ubuntu) A-to-Z 구축 가이드 (`docs/SERVER_SETUP_GUIDE.md`)](./docs/SERVER_SETUP_GUIDE.md)** | AWS 보안 그룹(22/80/443), OS 보안 패치, **2GB Swap 메모리(JVM OOM 방지)**, **Docker Engine**, **DuckDNS 유동 IP 자동화**, **Let's Encrypt HTTPS**, 4개 언어 이미지 준비 및 최종 검증까지 **순서와 설치 이유** 해설 |
+| **[2. 백엔드 아키텍처 및 보안 설계 (`docs/ARCHITECTURE_AND_SECURITY.md`)](./docs/ARCHITECTURE_AND_SECURITY.md)** | 요청 처리 시퀀스 다이어그램, `CODE_B64`/`STDIN_B64` Command Injection 원천 차단 원리, 비루트(`65534:65534`)·`read_only`·`cap_drop ALL`·`tmpfs` 각 옵션의 방어 역할 |
+| **[3. 서버 운영 및 트러블슈팅 (`docs/OPERATIONS_AND_TROUBLESHOOTING.md`)](./docs/OPERATIONS_AND_TROUBLESHOOTING.md)** | `docker compose` 일상 운영 치트시트, Let's Encrypt 90일 SSL 갱신, 안전한 Docker 캐시 정리 및 502/401/타임아웃 트러블슈팅 |
+| **[4. 버전별 변경 이력 (`docs/CHANGELOG.md`)](./docs/CHANGELOG.md)** | `v1.0` 초기 백엔드 분리부터 현재 `v1.1`까지의 변경 이력 |
+| **[5. Phase 1 프론트엔드 Web IDE (`Solvexa-HQ/cloud-web-ide`)](https://github.com/Solvexa-HQ/cloud-web-ide)** | React + CodeMirror 6 기반 크로스플랫폼 Web IDE 및 코딩 문제 20종 프론트엔드 레포지토리 |
+
+---
+
+## 4. API 명세 요약
 
 ### 1) 헬스 체크 (`GET /health`)
-- **응답 예시 (`200 OK`)**:
-  ```json
-  { "status": "ok", "message": "WAS is running" }
-  ```
+- 응답 (`200 OK`): `{ "status": "ok", "message": "WAS is running" }`
 
 ### 2) 코드 격리 실행 (`POST /api/execute`)
-- **필수 헤더**:
-  - `Authorization: Bearer <Supabase_JWT_Access_Token>`
-  - `Content-Type: application/json`
-- **요청 본문 (Request Body)**:
+- **필수 헤더**: `Authorization: Bearer <Supabase_JWT_Access_Token>`, `Content-Type: application/json`
+- **요청 예시**:
   ```json
   {
     "language": "python",
@@ -79,9 +91,7 @@ cloud-ide-backend/
     "stdin": "10 25\n"
   }
   ```
-  - 지원 언어(`language`): `python` | `java` | `cpp` | `kotlin`
-  - 용량 제한: `code` 최대 `32KB`, `stdin` 최대 `16KB` (초과 시 `413 Payload Too Large`)
-- **응답 본문 (Response Body, `200 OK`)**:
+- **응답 예시 (`200 OK`)**:
   ```json
   {
     "exit_code": 0,
@@ -89,17 +99,6 @@ cloud-ide-backend/
     "execution_time_ms": 148
   }
   ```
-- **주요 오류 코드**:
-  - `401 Unauthorized`: JWT 토큰 누락, 만료 또는 위조
-  - `413 Payload Too Large`: 코드(`32KB`) 또는 `stdin`(`16KB`) 크기 초과
-  - `429 Too Many Requests`: 사용자당 분당 최대 15회 실행 제한 초과
-  - `exit_code: 124`: 무한 루프 등으로 인한 언어별 실행 시간 제한 초과 (`5s` ~ `12s`)
-
----
-
-## 4. 지원 언어별 샌드박스 리소스 및 보안 정책
-
-모든 컨테이너는 **비루트(`user="65534:65534"`), 읽기 전용 루트(`read_only=True`), 커널 권한 전체 제거(`cap_drop=["ALL"]`), 권한 상승 금지(`no-new-privileges:true`), 네트워크 차단(`network_disabled=True`)** 상태로 실행되며, 종료 또는 타임아웃 시 즉시 강제 삭제됩니다.
 
 | 언어 | Docker 이미지 | 메모리 제한 | CPU 제한 | PID 제한 | 타임아웃 |
 | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -108,31 +107,17 @@ cloud-ide-backend/
 | **Java 17** | `ide-jvm-sandbox:latest` | `256MB` | `1.0 Core` | `64` | `10s` |
 | **Kotlin 1.9** | `ide-jvm-sandbox:latest` | `320MB` | `1.0 Core` | `64` | `12s` |
 
-### 핵심 보안 방어 원리
-1. **OS Command Injection 원천 차단**: 사용자 코드와 `stdin`을 쉘 명령어 문자열에 보간하지 않고 Base64 환경 변수(`CODE_B64`, `STDIN_B64`)로만 전달하여 완전히 고정된 상수 커맨드만 실행합니다.
-2. **출력 폭탄(Log Flooding / OOM) 방지**: 컨테이너 출력 로그가 `64KB`를 초과하면 즉시 절삭합니다.
-3. **디스크 폭탄(Disk Filling) 방지**: 루트 파일시스템을 `read_only`로 잠그고, `/workspace`(32MB)와 `/tmp`(16MB, `noexec`)만 메모리 기반 `tmpfs`로 마운트합니다.
-
 ---
 
-## 5. AWS EC2 배포 및 실행 가이드
+## 5. 빠른 시작 (이미 Docker·SSL이 준비된 서버 기준)
+
+> 처음부터 깡통 서버를 세팅하는 경우 **[`docs/SERVER_SETUP_GUIDE.md`](./docs/SERVER_SETUP_GUIDE.md)** 를 순서대로 따라 진행하세요.
 
 ```bash
-# 1. 레포지토리 클론 및 이동
-git clone https://github.com/Solvexa-HQ/cloud-ide-backend.git
-cd cloud-ide-backend
-
-# 2. 환경 변수(.env) 및 Nginx 설정 파일 생성
-cp .env.example .env
-cp nginx.conf.example nginx.conf
-# .env에 SUPABASE_URL, SUPABASE_ANON_KEY, ALLOWED_ORIGINS, DUCKDNS_* 입력
-# nginx.conf의 <YOUR_DOMAIN>을 실제 DuckDNS 도메인으로 수정
-
-# 3. 기본 언어 샌드박스 이미지 준비 (Python, C++ Pull + Java/Kotlin 커스텀 이미지 빌드)
-docker pull python:3.11-alpine
-docker pull frolvlad/alpine-gxx
+git clone https://github.com/Solvexa-HQ/cloud-ide-backend.git ~/ide-was
+cd ~/ide-was
+cp .env.example .env && cp nginx.conf.example nginx.conf
+docker pull python:3.11-alpine && docker pull frolvlad/alpine-gxx
 docker build -t ide-jvm-sandbox:latest ./jvm-sandbox
-
-# 4. WAS + Nginx + DuckDNS 스택 기동
 docker compose up -d --build
 ```
