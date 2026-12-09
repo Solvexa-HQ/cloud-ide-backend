@@ -1,0 +1,18 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+nginx.conf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Keys & Certificates
+*.pem
+*.key
+*.crt
+*.log
+.DS_Store

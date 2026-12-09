@@ -1,0 +1,26 @@
+events {}
+http {
+    # HTTP(80) 요청을 모두 HTTPS(443)로 강제 이동
+    server {
+        listen 80;
+        server_name <YOUR_DOMAIN>.duckdns.org;
+        return 301 https://$host$request_uri;
+    }
+
+    # HTTPS(443) SSL 종단 및 FastAPI WAS 리버스 프록시
+    server {
+        listen 443 ssl;
+        server_name <YOUR_DOMAIN>.duckdns.org;
+
+        ssl_certificate /etc/letsencrypt/live/<YOUR_DOMAIN>.duckdns.org/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/<YOUR_DOMAIN>.duckdns.org/privkey.pem;
+
+        location / {
+            proxy_pass http://was:8000;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+}
