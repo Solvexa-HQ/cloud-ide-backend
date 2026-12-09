@@ -81,3 +81,12 @@ docker builder prune -f
   free -m                         # Swap 2047MB 활성화 여부 확인
   docker images | grep jvm        # ide-jvm-sandbox:latest 존재 확인
   ```
+
+### Case 5. `/health`와 `OPTIONS`는 200인데 브라우저에서 즉시(~100ms) 네트워크/CORS 오류가 나는 문제
+- **증상**: EC2가 정상 기동 중이고 프리플라이트(`OPTIONS`)도 `200 OK`인데, 실제 `POST /api/execute` 요청 시 브라우저에서 약 100ms 만에 네트워크 오류(CORS 차단)로 실패.
+- **원인**:
+  - Windows PowerShell 5.1의 텍스트 파이프(`Get-Content | ssh ... bash`)로 UTF-8 한글 주석이 포함된 `app/main.py`를 전송할 때 CP949 인코딩 변환으로 줄바꿈이 깨져, 다음 줄 코드(`lang = req.language.strip().lower()`)가 주석 안으로 말려 들어가면서 `NameError`(`HTTP 500`)가 발생함.
+  - FastAPI에서 미처리 예외로 500 에러가 발생하면 `CORSMiddleware` 헤더가 누락되어 브라우저가 네트워크 오류로 차단함.
+- **해결 및 재발 방지**:
+  - Windows에서 서버로 파일 반영 시 텍스트 파이프 대신 **`git pull`** 또는 **원본 UTF-8 바이트를 보존하는 `scp`**로 전송 후 `docker compose up -d --build was` 재기동.
+  - 장애 진단 시 반드시 `docker logs --tail 50 ide-was-server`로 Python Traceback 존재 여부를 우선 확인.
