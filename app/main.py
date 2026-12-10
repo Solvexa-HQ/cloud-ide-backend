@@ -1,18 +1,19 @@
-from collections import defaultdict, deque
 import base64
+import json
 import os
 import time
-from typing import Dict
+import uuid
+from typing import Optional
 
-import docker
+import redis
 import requests
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="Solvexa Cloud Web IDE Backend WAS")
+app = FastAPI(title="Solvexa Cloud Web IDE API Gateway (Redis Queue Producer)")
 
-# 허용된 프론트엔드 출처(Origin)만 명시적으로 허용 (운영 도메인은 .env의 ALLOWED_ORIGINS로 주입)
+# 허용된 프론트엔드 출처(Origin) 화이트리스트 (.env의 ALLOWED_ORIGINS로 주입)
 ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -30,22 +31,33 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-# Supabase JWT 검증 설정 (미인증 외부인의 무단 코드 실행 원천 차단)
+# Supabase JWT 검증 설정
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
 
-# 리소스 및 보안 상수 제한
-MAX_CODE_BYTES = 32 * 1024       # 입력 소스 코드 최대 크기: 32KB
-MAX_STDIN_BYTES = 16 * 1024      # 표준 입력(stdin) 최대 크기: 16KB
-MAX_OUTPUT_BYTES = 64 * 1024     # 실행 출력 로그 최대 크기: 64KB (Log Flooding / OOM 방지)
-RATE_LIMIT_MAX_REQ = 15          # 사용자당 분당 최대 실행 횟수
-RATE_LIMIT_WINDOW_SEC = 60       # Rate Limit 윈도우(초)
+# Redis 브로커 연결 설정 (API 서버는 Docker 소켓 권한 없이 Redis 큐에만 작업 적재)
+REDIS_HOST = os.getenv("REDIS_HOST", "redis")
+REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+QUEUE_KEY = "ide:exec:queue"
+JOB_PREFIX = "ide:job:"
+DONE_PREFIX = "ide:job:done:"
+RATE_PREFIX = "ide:rate:"
 
-# 메모리 기반 사용자별 Rate Limit 버킷
-rate_limit_buckets: Dict[str, deque] = defaultdict(deque)
+SUPPORTED_LANGUAGES = {"python", "java", "cpp", "kotlin"}
+MAX_CODE_BYTES = 32 * 1024       # 입력 소스 코드 최대 32KB
+MAX_STDIN_BYTES = 16 * 1024      # 표준 입력(stdin) 최대 16KB
+MAX_QUEUE_SIZE = int(os.getenv("MAX_QUEUE_SIZE", "20"))          # 대기열 상한 (초과 시 503 Backpressure)
+JOB_TTL_SECONDS = int(os.getenv("JOB_TTL_SECONDS", "300"))       # 작업 결과 Redis 보관 시간 (5분)
+RATE_LIMIT_MAX_REQ = int(os.getenv("RATE_LIMIT_MAX_REQ", "15"))  # 사용자당 분당 최대 실행 횟수
+RATE_LIMIT_WINDOW_SEC = 60
 
-# 호스트 Docker 데몬 연결 (/var/run/docker.sock)
-client = docker.from_env()
+redis_client = redis.Redis(
+    host=REDIS_HOST,
+    port=REDIS_PORT,
+    decode_responses=True,
+    socket_connect_timeout=3,
+    socket_timeout=30,
+)
 
 
 class CodeRequest(BaseModel):
@@ -54,72 +66,7 @@ class CodeRequest(BaseModel):
     stdin: str = Field(default="", max_length=16384)
 
 
-# 지원 언어별 샌드박스 이미지 및 고정 쉘 커맨드 매핑
-# 보안: 사용자 코드(CODE_B64)와 표준 입력(STDIN_B64)은 쉘 문자열에 보간하지 않고
-#       컨테이너 환경 변수로만 전달하여 OS Command Injection을 원천 차단
-LANGUAGE_CONFIG = {
-    "python": {
-        "image": "python:3.11-alpine",
-        "mem_limit": "128m",
-        "nano_cpus": 500_000_000,
-        "pids_limit": 32,
-        "timeout": 5,
-        "cmd": [
-            "sh",
-            "-c",
-            'printf "%s" "$CODE_B64" | base64 -d > /workspace/main.py && '
-            'printf "%s" "$STDIN_B64" | base64 -d > /workspace/input.txt && '
-            "python3 -I /workspace/main.py < /workspace/input.txt",
-        ],
-    },
-    "java": {
-        "image": "ide-jvm-sandbox:latest",
-        "mem_limit": "256m",
-        "nano_cpus": 1_000_000_000,
-        "pids_limit": 64,
-        "timeout": 10,
-        "cmd": [
-            "sh",
-            "-c",
-            'printf "%s" "$CODE_B64" | base64 -d > /workspace/Main.java && '
-            'printf "%s" "$STDIN_B64" | base64 -d > /workspace/input.txt && '
-            "javac -J-XX:TieredStopAtLevel=1 -J-Xms32m -J-Xmx128m /workspace/Main.java && "
-            "java -XX:TieredStopAtLevel=1 -Xms16m -Xmx64m -cp /workspace Main < /workspace/input.txt",
-        ],
-    },
-    "cpp": {
-        "image": "frolvlad/alpine-gxx",
-        "mem_limit": "128m",
-        "nano_cpus": 500_000_000,
-        "pids_limit": 32,
-        "timeout": 5,
-        "cmd": [
-            "sh",
-            "-c",
-            'printf "%s" "$CODE_B64" | base64 -d > /workspace/main.cpp && '
-            'printf "%s" "$STDIN_B64" | base64 -d > /workspace/input.txt && '
-            "g++ -O2 /workspace/main.cpp -o /workspace/main && /workspace/main < /workspace/input.txt",
-        ],
-    },
-    "kotlin": {
-        "image": "ide-jvm-sandbox:latest",
-        "mem_limit": "320m",
-        "nano_cpus": 1_000_000_000,
-        "pids_limit": 64,
-        "timeout": 12,
-        "cmd": [
-            "sh",
-            "-c",
-            'printf "%s" "$CODE_B64" | base64 -d > /workspace/Main.kt && '
-            'printf "%s" "$STDIN_B64" | base64 -d > /workspace/input.txt && '
-            "kotlinc -J-XX:TieredStopAtLevel=1 -J-Xms32m -J-Xmx192m /workspace/Main.kt -d /workspace && "
-            "kotlin -J-XX:TieredStopAtLevel=1 -J-Xms16m -J-Xmx64m -classpath /workspace MainKt < /workspace/input.txt",
-        ],
-    },
-}
-
-
-def verify_supabase_token(authorization: str | None) -> str:
+def verify_supabase_token(authorization: Optional[str]) -> str:
     """Authorization Bearer JWT 토큰을 Supabase Auth 서버로 검증하고 user_id를 반환합니다."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="인증 토큰이 필요합니다. 로그인 후 다시 시도하세요.")
@@ -146,43 +93,33 @@ def verify_supabase_token(authorization: str | None) -> str:
     if resp.status_code != 200:
         raise HTTPException(status_code=401, detail="로그인 세션이 만료되었거나 유효하지 않습니다. 다시 로그인하세요.")
 
-    user_data = resp.json()
-    user_id = user_data.get("id")
+    user_id = resp.json().get("id")
     if not user_id:
         raise HTTPException(status_code=401, detail="사용자 식별 정보를 확인할 수 없습니다.")
     return str(user_id)
 
 
-def enforce_rate_limit(user_id: str) -> None:
-    """사용자별 분당 코드 실행 요청 횟수를 제한하여 DoS 공격을 방어합니다."""
-    now = time.monotonic()
-    bucket = rate_limit_buckets[user_id]
-    while bucket and (now - bucket[0]) > RATE_LIMIT_WINDOW_SEC:
-        bucket.popleft()
-    if len(bucket) >= RATE_LIMIT_MAX_REQ:
+def enforce_distributed_rate_limit(user_id: str) -> None:
+    """Redis 원자적 카운터(INCR + EXPIRE) 기반 사용자별 분당 요청 횟수 제한"""
+    key = f"{RATE_PREFIX}{user_id}"
+    try:
+        count = redis_client.incr(key)
+        if count == 1:
+            redis_client.expire(key, RATE_LIMIT_WINDOW_SEC)
+    except redis.RedisError:
+        raise HTTPException(status_code=503, detail="작업 대기열(Redis) 연결이 일시적으로 불안정합니다.")
+
+    if count > RATE_LIMIT_MAX_REQ:
         raise HTTPException(
             status_code=429,
             detail=f"요청이 너무 많습니다. 1분에 최대 {RATE_LIMIT_MAX_REQ}회까지 실행할 수 있습니다.",
         )
-    bucket.append(now)
 
 
-@app.get("/health")
-def health_check():
-    return {"status": "ok", "message": "WAS is running"}
-
-
-@app.post("/api/execute")
-def execute_code(req: CodeRequest, authorization: str | None = Header(default=None)):
-    # 1. Supabase JWT 토큰 검증 (비인가 외부 요청 원천 차단)
-    user_id = verify_supabase_token(authorization)
-
-    # 2. 사용자별 Rate Limit 검증 (DoS 방어)
-    enforce_rate_limit(user_id)
-
-    # 3. 언어 화이트리스트 및 입력 코드/표준입력 용량·Null 바이트 검증
+def validate_and_enqueue(req: CodeRequest, user_id: str) -> tuple[str, int]:
+    """입력 검증 및 Redis FIFO 큐 적재 (대기열 포화 시 503 Backpressure 반환)"""
     lang = req.language.strip().lower()
-    if lang not in LANGUAGE_CONFIG:
+    if lang not in SUPPORTED_LANGUAGES:
         raise HTTPException(status_code=400, detail="지원하지 않는 언어입니다.")
 
     if "\x00" in req.code or "\x00" in req.stdin:
@@ -190,87 +127,145 @@ def execute_code(req: CodeRequest, authorization: str | None = Header(default=No
 
     code_bytes = req.code.encode("utf-8")
     if len(code_bytes) > MAX_CODE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"코드 크기가 제한({MAX_CODE_BYTES // 1024}KB)을 초과했습니다.",
-        )
+        raise HTTPException(status_code=413, detail=f"코드 크기가 제한({MAX_CODE_BYTES // 1024}KB)을 초과했습니다.")
 
     stdin_bytes = req.stdin.encode("utf-8")
     if len(stdin_bytes) > MAX_STDIN_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"표준 입력(stdin) 크기가 제한({MAX_STDIN_BYTES // 1024}KB)을 초과했습니다.",
-        )
+        raise HTTPException(status_code=413, detail=f"표준 입력(stdin) 크기가 제한({MAX_STDIN_BYTES // 1024}KB)을 초과했습니다.")
 
-    config = LANGUAGE_CONFIG[lang]
-    b64_code = base64.b64encode(code_bytes).decode("ascii")
-    b64_stdin = base64.b64encode(stdin_bytes).decode("ascii")
-    timeout_sec = config.get("timeout", 5)
-
-    container = None
-    start_time = time.perf_counter()
     try:
-        # 4. 최소 권한(Least Privilege) + 읽기 전용 루트 + 비루트(nobody) 격리 컨테이너 실행
-        container = client.containers.run(
-            image=config["image"],
-            command=config["cmd"],
-            environment={
-                "CODE_B64": b64_code,
-                "STDIN_B64": b64_stdin,
-                "HOME": "/tmp",
-                "TMPDIR": "/tmp",
-            },
-            working_dir="/workspace",
-            user="65534:65534",                         # 비루트(nobody) 실행
-            read_only=True,                             # 루트 파일시스템 쓰기 원천 차단
-            tmpfs={
-                "/workspace": "rw,exec,nosuid,nodev,size=32m,mode=1777",
-                "/tmp": "rw,noexec,nosuid,nodev,size=16m,mode=1777",
-            },
-            cap_drop=["ALL"],                           # 모든 Linux 커널 권한 제거
-            security_opt=["no-new-privileges:true"],    # setuid 등 권한 상승 차단
-            network_disabled=True,                      # 컨테이너 외부 네트워크 차단
-            mem_limit=config.get("mem_limit", "128m"),
-            memswap_limit=config.get("mem_limit", "128m"),  # Swap 남용 방지
-            nano_cpus=config.get("nano_cpus", 500_000_000),
-            pids_limit=config.get("pids_limit", 32),    # 포크 폭탄 방지
-            detach=True,
-        )
-
-        result = container.wait(timeout=timeout_sec)
-        elapsed_ms = int((time.perf_counter() - start_time) * 1000)
-
-        # 5. 출력 로그 크기 상한 제한 (Log Flooding / OOM DoS 방어)
-        raw_logs = container.logs(stdout=True, stderr=True)
-        if len(raw_logs) > MAX_OUTPUT_BYTES:
-            output_text = (
-                raw_logs[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
-                + f"\n\n... [보안 정책: 출력 크기 제한({MAX_OUTPUT_BYTES // 1024}KB) 초과로 이하 생략됨]"
+        current_len = redis_client.llen(QUEUE_KEY)
+        if current_len >= MAX_QUEUE_SIZE:
+            raise HTTPException(
+                status_code=503,
+                detail=f"현재 실행 대기열이 가득 찼습니다 (최대 {MAX_QUEUE_SIZE}건). 잠시 후 다시 시도하세요.",
             )
-        else:
-            output_text = raw_logs.decode("utf-8", errors="replace")
 
-        return {
-            "exit_code": result.get("StatusCode", -1),
-            "output": output_text,
-            "execution_time_ms": elapsed_ms,
+        job_id = uuid.uuid4().hex
+        job_key = f"{JOB_PREFIX}{job_id}"
+        payload = {
+            "job_id": job_id,
+            "owner_id": user_id,
+            "language": lang,
+            "code_b64": base64.b64encode(code_bytes).decode("ascii"),
+            "stdin_b64": base64.b64encode(stdin_bytes).decode("ascii"),
+            "status": "queued",
+            "exit_code": "",
+            "output": "",
+            "execution_time_ms": "",
+            "created_at": str(int(time.time())),
         }
 
+        pipe = redis_client.pipeline()
+        pipe.hset(job_key, mapping=payload)
+        pipe.expire(job_key, JOB_TTL_SECONDS)
+        pipe.rpush(QUEUE_KEY, job_id)
+        results = pipe.execute()
+        queue_position = int(results[-1])
+        return job_id, queue_position
     except HTTPException:
         raise
-    except Exception as e:
-        elapsed_ms = int((time.perf_counter() - start_time) * 1000)
-        if "Read timed out" in str(e) or "timed out" in str(e).lower():
-            return {
-                "exit_code": 124,
-                "output": f"Error: 실행 시간이 초과되었습니다 (Timeout {timeout_sec}s). 무한 루프가 없는지 확인하세요.",
-                "execution_time_ms": elapsed_ms,
-            }
-        raise HTTPException(status_code=500, detail="코드 실행 중 서버 내부 오류가 발생했습니다.")
+    except redis.RedisError:
+        raise HTTPException(status_code=503, detail="작업 대기열(Redis)에 작업을 등록하지 못했습니다.")
 
-    finally:
-        if container:
-            try:
-                container.remove(force=True)
-            except Exception:
-                pass
+
+@app.get("/health")
+def health_check():
+    """WAS 및 Redis 큐 상태 점검"""
+    try:
+        redis_ok = bool(redis_client.ping())
+        queue_depth = int(redis_client.llen(QUEUE_KEY))
+    except redis.RedisError:
+        redis_ok = False
+        queue_depth = -1
+    return {
+        "status": "ok" if redis_ok else "degraded",
+        "message": "WAS is running",
+        "redis": "connected" if redis_ok else "disconnected",
+        "queue_depth": queue_depth,
+    }
+
+
+@app.post("/api/jobs", status_code=202)
+def submit_job(req: CodeRequest, authorization: Optional[str] = Header(default=None)):
+    """비동기 코드 실행 작업 제출 (Redis FIFO 큐에 등록하고 즉시 job_id 및 대기 순번 반환)"""
+    user_id = verify_supabase_token(authorization)
+    enforce_distributed_rate_limit(user_id)
+    job_id, queue_position = validate_and_enqueue(req, user_id)
+    return {
+        "job_id": job_id,
+        "status": "queued",
+        "queue_position": queue_position,
+    }
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job_status(job_id: str, authorization: Optional[str] = Header(default=None)):
+    """제출한 작업의 현재 상태(queued/running/completed/timeout/failed), 대기 순번 및 결과 조회"""
+    user_id = verify_supabase_token(authorization)
+    if not job_id.isalnum() or len(job_id) > 64:
+        raise HTTPException(status_code=400, detail="유효하지 않은 작업 ID입니다.")
+
+    job_key = f"{JOB_PREFIX}{job_id}"
+    try:
+        job = redis_client.hgetall(job_key)
+    except redis.RedisError:
+        raise HTTPException(status_code=503, detail="작업 상태 조회 중 Redis 오류가 발생했습니다.")
+
+    if not job:
+        raise HTTPException(status_code=404, detail="작업을 찾을 수 없거나 보관 기간(5분)이 만료되었습니다.")
+
+    if job.get("owner_id") != user_id:
+        raise HTTPException(status_code=403, detail="본인이 요청한 작업만 조회할 수 있습니다.")
+
+    status = job.get("status", "queued")
+    queue_position = 0
+    if status == "queued":
+        try:
+            queued_ids = redis_client.lrange(QUEUE_KEY, 0, MAX_QUEUE_SIZE)
+            if job_id in queued_ids:
+                queue_position = queued_ids.index(job_id) + 1
+        except redis.RedisError:
+            queue_position = 0
+
+    exit_code_raw = job.get("exit_code", "")
+    time_ms_raw = job.get("execution_time_ms", "")
+
+    return {
+        "job_id": job_id,
+        "status": status,
+        "queue_position": queue_position,
+        "exit_code": int(exit_code_raw) if exit_code_raw != "" else None,
+        "output": job.get("output", ""),
+        "execution_time_ms": int(time_ms_raw) if time_ms_raw != "" else None,
+    }
+
+
+@app.post("/api/execute")
+def execute_code_sync_compat(req: CodeRequest, authorization: Optional[str] = Header(default=None)):
+    """기존 동기 호출(/api/execute) 하위 호환 엔드포인트 — 내부적으로 Redis 큐를 거쳐 실행"""
+    user_id = verify_supabase_token(authorization)
+    enforce_distributed_rate_limit(user_id)
+    job_id, _ = validate_and_enqueue(req, user_id)
+
+    done_key = f"{DONE_PREFIX}{job_id}"
+    try:
+        signaled = redis_client.blpop(done_key, timeout=25)
+    except redis.RedisError:
+        raise HTTPException(status_code=503, detail="작업 대기열 통신 중 오류가 발생했습니다.")
+
+    if not signaled:
+        return {
+            "exit_code": 124,
+            "output": "Error: 대기열 처리 시간이 초과되었습니다. 잠시 후 다시 시도하세요.",
+            "execution_time_ms": 25000,
+        }
+
+    job = redis_client.hgetall(f"{JOB_PREFIX}{job_id}")
+    exit_code_raw = job.get("exit_code", "-1")
+    time_ms_raw = job.get("execution_time_ms", "0")
+    return {
+        "exit_code": int(exit_code_raw) if exit_code_raw != "" else -1,
+        "output": job.get("output", ""),
+        "execution_time_ms": int(time_ms_raw) if time_ms_raw != "" else 0,
+    }

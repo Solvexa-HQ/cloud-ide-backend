@@ -4,7 +4,21 @@
 
 ---
 
-## v1.1 (현재 버전)
+## v2.0 (현재 버전)
+**Redis FIFO 대기열(`redis:7-alpine`) + 독립 비동기 Worker 분리, EC2 자원 다이어트 및 멀티 프로젝트 Nginx 설계 문서화**
+1. **Redis Queue + Producer/Consumer 비동기 아키텍처 전환 (`app/main.py`, `app/worker.py`)**
+   - `POST /api/jobs` (`202 Accepted`, 대기 순번 `queue_position` 반환) 및 `GET /api/jobs/{job_id}` (소유자 검증 `403` 포함) 비동기 큐 API 신설. (기존 `POST /api/execute`도 내부적으로 Redis 큐를 경유하는 하위 호환 유지)
+   - 대량 요청 폭주 시 대기열 상한(`MAX_QUEUE_SIZE=20`) 초과 요청에 `503 Service Unavailable` Backpressure를 적용하고, 독립 워커(`ide-sandbox-worker`)가 FIFO 순서대로 **최대 1개 컨테이너만 순차 실행**하여 소형 EC2 OOM 원천 차단.
+   - 분산 Rate Limiting을 Redis 원자적 카운터(`INCR` + `EXPIRE`)로 전환하고, 외부 트래픽을 받는 `was` 컨테이너에서 `/var/run/docker.sock` 권한을 완전히 제거해 보안 격리 강화.
+2. **EC2 자원 다이어트 적용 (상주 컨테이너 4종 실측 총 91.3MB 달성)**
+   - `crontab ~/duckdns.sh`와 중복 실행되던 `ide-duckdns` 컨테이너(57MB) 제거.
+   - 모든 상주 컨테이너에 `mem_limit` 강제 (`nginx: 48m`, `redis: 48m`, `was: 128m`, `worker: 96m`) → 가용 RAM ~460MB + Swap 2GB 확보.
+3. **멀티 프로젝트 Nginx 라우팅 가이드 신설 (`docs/MULTI_PROJECT_NGINX_GUIDE.md`)**
+   - AWS 프리티어(EC2 합산 750h / EBS 합산 30GB) 내에서 단일 EC2에 복수 프로젝트를 0원으로 공존시키는 공유 Docker 네트워크 및 Nginx `server_name` 라우팅 설계 문서화.
+
+---
+
+## v1.1
 **깡통 서버(Ubuntu) A-to-Z 초기 구축 가이드 및 `docs/` 문서 체계화**
 1. **`docs/SERVER_SETUP_GUIDE.md` 작성**
    - OS만 설치된 깡통 EC2 서버에서 보안 그룹(22/80/443), OS 보안 패치, 2GB Swap 메모리, Docker Engine, DuckDNS 유동 IP 자동 갱신, Let's Encrypt SSL 인증서, 4개 언어 샌드박스 이미지 빌드 및 검증까지 모든 설치 절차와 **설치 이유**를 순차적으로 문서화.

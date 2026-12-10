@@ -1,19 +1,56 @@
 services:
+  # 1. 경량 Redis FIFO 작업 큐 및 분산 Rate Limit 스토어 (RAM 상한 48MB, 디스크 I/O 비활성화)
+  redis:
+    image: redis:7-alpine
+    container_name: ide-redis-queue
+    restart: always
+    command: redis-server --maxmemory 32mb --maxmemory-policy allkeys-lru --save "" --appendonly no
+    mem_limit: 48m
+    memswap_limit: 48m
+    expose:
+      - "6379"
+
+  # 2. FastAPI API 게이트웨이 (Producer — 보안상 Docker 소켓 접근 권한 제거!)
   was:
     build: .
     container_name: ide-was-server
     restart: always
     env_file:
       - .env
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    mem_limit: 128m
+    memswap_limit: 128m
+    depends_on:
+      - redis
     expose:
       - "8000"
 
+  # 3. 독립 샌드박스 실행 워커 (Consumer — FIFO 순차 실행으로 동시 컨테이너 1개 보장, 메모리 폭주 원천 차단)
+  worker:
+    build: .
+    container_name: ide-sandbox-worker
+    restart: always
+    command: ["python", "-m", "app.worker"]
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    mem_limit: 96m
+    memswap_limit: 96m
+    depends_on:
+      - redis
+
+  # 4. HTTPS(443) SSL 종단 및 멀티 프로젝트 리버스 프록시
+  # (중복 실행되던 ide-duckdns 컨테이너는 crontab ~/duckdns.sh로 일원화하여 RAM 57MB 절감)
   nginx:
     image: nginx:alpine
     container_name: ide-was-nginx
     restart: always
+    mem_limit: 48m
+    memswap_limit: 48m
     ports:
       - "80:80"
       - "443:443"
@@ -22,13 +59,3 @@ services:
       - /etc/letsencrypt:/etc/letsencrypt:ro
     depends_on:
       - was
-
-  duckdns:
-    image: lscr.io/linuxserver/duckdns:latest
-    container_name: ide-duckdns
-    restart: always
-    environment:
-      - TZ=Asia/Seoul
-      - SUBDOMAINS=${DUCKDNS_SUBDOMAIN}
-      - TOKEN=${DUCKDNS_TOKEN}
-      - LOG_FILE=false
