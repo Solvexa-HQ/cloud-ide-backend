@@ -4,7 +4,22 @@
 
 ---
 
-## v2.0 (현재 버전)
+## v2.1 (현재 버전)
+**`app/` 레이어드 구조 리팩터링 (API 계약·Redis 데이터·실행 정책 변경 없음)**
+1. **단일 파일(`main.py`, `worker.py`)을 책임별 모듈로 분리**
+   - API: `api/routers`(HTTP) → `services`(인증·Rate Limit·작업 검증/제출) → `repositories`(Redis) 순으로 의존하도록 정리.
+   - Worker: `app/worker/` 패키지로 전환(`__main__`, `processor`, `sandbox`, `languages`). 실행 명령 `python -m app.worker`는 그대로 유지.
+2. **API·Worker 간 Redis 계약 단일화 (`app/models/job.py`)**
+   - 두 파일에 중복 하드코딩되어 있던 큐/작업 키, hash 필드명, 상태값을 한 곳에서 정의.
+3. **서비스 계층의 FastAPI 의존 제거**
+   - 서비스는 `AppError`를 던지고 `app/main.py`의 핸들러가 기존과 같은 `{"detail": ...}` 응답으로 변환.
+4. **동작 차이**
+   - 인증을 `Depends`로 처리하면서, 토큰이 없고 요청 본문도 잘못된 요청은 `422` 대신 `401`을 반환.
+   - Worker의 종료 시그널 핸들러 등록 시점을 import 시점에서 `main()` 실행 시점으로 이동.
+
+---
+
+## v2.0
 **Redis FIFO 대기열(`redis:7-alpine`) + 독립 비동기 Worker 분리, EC2 자원 다이어트 및 멀티 프로젝트 Nginx 설계 문서화**
 1. **Redis Queue + Producer/Consumer 비동기 아키텍처 전환 (`app/main.py`, `app/worker.py`)**
    - `POST /api/jobs` (`202 Accepted`, 대기 순번 `queue_position` 반환) 및 `GET /api/jobs/{job_id}` (소유자 검증 `403` 포함) 비동기 큐 API 신설. (기존 `POST /api/execute`도 내부적으로 Redis 큐를 경유하는 하위 호환 유지)

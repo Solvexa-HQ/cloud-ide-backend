@@ -41,8 +41,20 @@ flowchart LR
 ```text
 cloud-ide-backend/
 ├── app/
-│   ├── main.py                         # FastAPI API 게이트웨이 (JWT 인증, Redis 분산 Rate Limit, /api/jobs, /api/execute)
-│   └── worker.py                       # 독립 비동기 샌드박스 워커 (Redis BLPOP FIFO 순차 실행, Docker 격리 제어)
+│   ├── main.py                         # FastAPI 앱 생성, CORS, 라우터·예외 핸들러 등록 (uvicorn app.main:app)
+│   ├── core/                           # 환경 변수 설정(config), Redis 클라이언트 생성, 공통 예외(AppError)
+│   ├── models/job.py                   # API·Worker 공유 Redis 계약 (큐/작업 키, hash 필드, JobStatus)
+│   ├── schemas/job.py                  # 요청 DTO (CodeRequest)
+│   ├── api/
+│   │   ├── deps.py                     # FastAPI Depends (Supabase 인증 사용자, Redis, 서비스 주입)
+│   │   └── routers/                    # health, jobs (/api/jobs, /api/jobs/{job_id}, /api/execute)
+│   ├── services/                       # 인증(auth_service), 분산 Rate Limit, 작업 제출·조회(job_service)
+│   ├── repositories/job_repository.py  # Redis 큐(list)·작업 상태(hash) 접근 (API·Worker 공용)
+│   └── worker/                         # 독립 샌드박스 워커 (python -m app.worker)
+│       ├── __main__.py                 # BLPOP FIFO 순차 실행 루프, 종료 시그널 처리
+│       ├── processor.py                # 작업 1건 처리 및 상태 전이 (queued → running → completed/timeout/failed)
+│       ├── sandbox.py                  # Docker 격리 실행 (비루트, read-only, 네트워크 차단, 리소스 상한)
+│       └── languages.py                # 언어별 이미지·리소스 상한·실행 커맨드
 ├── docs/                               # Phase 2 백엔드 구축·보안·멀티프로젝트 운영 가이드 폴더
 │   ├── SERVER_SETUP_GUIDE.md           # OS만 설치된 깡통 서버(Ubuntu) A-to-Z 초기 구축 및 설치 이유 가이드
 │   ├── ARCHITECTURE_AND_SECURITY.md    # Redis Queue Producer-Consumer 시퀀스, 권한 분리 및 비루트 샌드박스 설계
