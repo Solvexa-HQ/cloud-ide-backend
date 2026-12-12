@@ -71,6 +71,7 @@ cloud-ide-backend/
 | **[3. 1대 EC2 멀티 프로젝트 Nginx 라우팅 및 자원 예산 (`docs/MULTI_PROJECT_NGINX_GUIDE.md`)](./docs/MULTI_PROJECT_NGINX_GUIDE.md)** | AWS 프리티어 0원 한도 내 다중 프로젝트 공존 전략, 상주 컨테이너 실측 RAM(91.3MB) 다이어트 표 및 공유 Nginx 가상 호스트(`server_name`) 라우팅 템플릿 |
 | **[4. 서버 운영 및 트러블슈팅 (`docs/OPERATIONS_AND_TROUBLESHOOTING.md`)](./docs/OPERATIONS_AND_TROUBLESHOOTING.md)** | `docker compose` 일상 운영 치트시트, Let's Encrypt 90일 SSL 갱신, 502/401/타임아웃 및 PowerShell 인코딩 트러블슈팅 |
 | **[5. 버전별 변경 이력 (`docs/CHANGELOG.md`)](./docs/CHANGELOG.md)** | `v1.0` ~ `v2.0` (Redis Queue + Worker 전환 및 자원 다이어트) 변경 이력 |
+| **[6. 전체 백엔드(Python+Java) 개발·테스트·CI/CD 가이드 (`docs/영광아봐라.md`)](./docs/영광아봐라.md)** | Project 1(FastAPI+Redis) · Project 2(Spring Boot) 로컬 실행·테스트, CI/CD 흐름도 및 EC2 운영 수칙 |
 
 ---
 
