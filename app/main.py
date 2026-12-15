@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routers import health, jobs
+from app.api.swagger import configure_swagger
 from app.core import config
 from app.core.exceptions import AppError
 
@@ -25,3 +26,4 @@ def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
 
 app.include_router(health.router)
 app.include_router(jobs.router)
+configure_swagger(app)
